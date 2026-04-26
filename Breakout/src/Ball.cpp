@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <ctime>
+#include "raylib.h"
 
 Ball::Ball(Vector2 pos, Vector2 sp, float r) {
     position = pos;

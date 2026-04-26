@@ -11,6 +11,21 @@
 #include <algorithm>
 #include <cmath>
 
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <fcntl.h>    // 新增！防止画面卡死
+
+// 游戏联机状态
+enum NetworkState { PLAYING, WAITING, RESULT };
+
+struct ScorePacket {
+    int finalScore;
+    int magic;
+};
+
+
 struct ScoreEntry {
     char name[32];
     int score;
@@ -110,12 +125,65 @@ int CalculateScore(int baseScore, float gameTime) {
     return (int)(baseScore * multiplier);
 }
 
-int main() {
+int main() {    
     const int screenWidth = 800, screenHeight = 600;
     InitWindow(screenWidth, screenHeight, "Breakout - Enhanced Edition");
     InitChineseFont();
     Leaderboard leaderboard("scores.txt");
+
+        // ==================== 新增：联机模式选择菜单 ====================
+    int mode = 0; // 0=未选, 1=主机, 2=客户端
+    while (!WindowShouldClose() && mode == 0) {
+        BeginDrawing();
+        ClearBackground(BLACK);
+        DrawText("Select Mode:", 350, 200, 40, YELLOW);
+        DrawText("1. Host (Create Game)", 300, 280, 30, WHITE);
+        DrawText("2. Client (Join Game)", 300, 330, 30, WHITE);
+        EndDrawing();
+        
+        if (IsKeyPressed(KEY_ONE)) mode = 1;
+        if (IsKeyPressed(KEY_TWO)) mode = 2;
+    }
     
+    bool isHost = (mode == 1);
+
+    // 统一的网络变量
+    int sock;
+    struct sockaddr_in targetAddr; // 无论是主机还是客户端，发数据都发给这个地址
+    struct sockaddr_in tempAddr;   // 用来暂存收到的数据来源
+    socklen_t addrLen = sizeof(tempAddr);
+
+    if (isHost) {
+        // ====== 原来的主机逻辑 ======
+        sock = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in serverAddr;
+        serverAddr.sin_family = AF_INET;
+        serverAddr.sin_port = htons(12345);         // 主机守在 12345
+        serverAddr.sin_addr.s_addr = INADDR_ANY;
+        bind(sock, (struct sockaddr*)&serverAddr, sizeof(serverAddr));
+
+        targetAddr.sin_family = AF_INET;
+        targetAddr.sin_port = htons(12346);         // 目标是客户端的 12346
+        inet_pton(AF_INET, "127.0.0.1", &targetAddr.sin_addr); 
+    } else {
+        // ====== 新增的客户端逻辑 ======
+        sock = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in myAddr;
+        myAddr.sin_family = AF_INET;
+        myAddr.sin_port = htons(12346);             // 客户端守在 12346
+        myAddr.sin_addr.s_addr = INADDR_ANY;
+        bind(sock, (struct sockaddr*)&myAddr, sizeof(myAddr));
+
+        targetAddr.sin_family = AF_INET;
+        targetAddr.sin_port = htons(12345);         // 目标是主机的 12345
+        inet_pton(AF_INET, "127.0.0.1", &targetAddr.sin_addr); 
+    }
+
+    // 统一设置为非阻塞（主机客户端都必须加！）
+    fcntl(sock, F_SETFL, O_NONBLOCK);
+    // ===============================================================
+
+
     std::vector<Ball> balls; // 【修改】改成球的数组，为了支持多球
     balls.push_back(Ball({400.0f, 530.0f}, {0.0f, 0.0f}, 10.0f)); // 初始放入一颗球
     
@@ -137,52 +205,54 @@ int main() {
 
     float gameTime = 0.0f;
     
-    SetTargetFPS(60);
+// ====== 网络：在循环外定义好接收缓存和状态 ======
+    NetworkState state = PLAYING;
+    int enemyScore = 0;
+    const char* resultText = "";
+    ScorePacket recvPacket;
+    // =================================================
+
+        SetTargetFPS(60);
     while (!WindowShouldClose()) {
+        // ================= 1. 按键输入（永远运行） =================
         if (IsKeyPressed(KEY_P) && !gameOver) paused = !paused;
         if (IsKeyPressed(KEY_R)) {
-            balls.clear(); // 清空所有球
-            balls.push_back(Ball({400.0f, 530.0f}, {0.0f, 0.0f}, 10.0f)); // 重新生成一颗初始球
-            tools.clear(); hasBomb = false; // 【新增】清空道具和炸弹状态
+            balls.clear(); 
+            balls.push_back(Ball({400.0f, 530.0f}, {0.0f, 0.0f}, 10.0f)); 
+            tools.clear(); hasBomb = false; 
             
             score = 0; lives = 3; gameOver = false; victory = false; paused = false; showLeaderboard = false; gameTime = 0.0f;
             bricks.clear();
             for (int row = 0; row < 5; row++) for (int col = 0; col < 8; col++) bricks.emplace_back(50 + col * 95, 80 + row * 35, 85, 25, brickColors[row]);
             winCount = (int)bricks.size();
+            state = PLAYING;
         }
-
         if (IsKeyPressed(KEY_L)) showLeaderboard = !showLeaderboard;
         
-                if (!gameOver && !paused) {
-                     // --- 0. 更新粒子特效 ---
+        // ================= 2. 游戏逻辑（只在游戏进行时运行） =================
+        if (!gameOver && !paused) {
+            // --- 0. 更新粒子特效 ---
             for (auto& p : particles) {
                 p.position.x += p.velocity.x;
                 p.position.y += p.velocity.y;
-                p.velocity.y += 0.15f; // 加一点重力，让碎片往下掉
+                p.velocity.y += 0.15f;
                 p.life -= GetFrameTime();
-                
-                // 【修改这里】：让 alpha 均匀地从 1.0 衰减到 0.0
                 p.alpha = (p.life > 0.0f) ? (p.life / 0.8f) : 0.0f; 
-                if (p.alpha > 1.0f) p.alpha = 1.0f; // 永远不要超过 1.0
-                
-                p.size *= 0.97f; // 慢慢变小
+                if (p.alpha > 1.0f) p.alpha = 1.0f;
+                p.size *= 0.97f;
             }
-
-            // 清理死掉的粒子
             particles.erase(std::remove_if(particles.begin(), particles.end(), [](const ExplosionParticle& p) { return p.alpha <= 0.0f; }), particles.end());
-
 
             // --- 1. 更新道具 ---
             for (auto& tool : tools) tool.Update();
             tools.erase(std::remove_if(tools.begin(), tools.end(), [](const Tool& t) { return t.IsOffScreen(); }), tools.end());
 
-            // --- 2. 炸弹逻辑 (按 B 键) ---
+            // --- 2. 炸弹逻辑 ---
             if (IsKeyPressed(KEY_B) && hasBomb && !balls.empty()) {
                 hasBomb = false;
                 int closestIndex = -1;
                 float minDist = 99999.0f;
-                Vector2 bombPos = balls[0].GetPosition(); // 以第一颗球为引爆点
-
+                Vector2 bombPos = balls[0].GetPosition();
                 for (int i = 0; i < bricks.size(); i++) {
                     if (!bricks[i].IsActive()) continue;
                     float dx = bombPos.x - (bricks[i].GetRect().x + bricks[i].GetRect().width/2);
@@ -190,7 +260,6 @@ int main() {
                     float dist = sqrt(dx*dx + dy*dy);
                     if (dist < minDist) { minDist = dist; closestIndex = i; }
                 }
-
                 if (closestIndex != -1) {
                     float explosionRadius = 120.0f;
                     Vector2 center = {bricks[closestIndex].GetRect().x + bricks[closestIndex].GetRect().width/2, 
@@ -205,22 +274,20 @@ int main() {
                 }
             }
 
-            // --- 3. 道具与板子碰撞检测 ---
+            // --- 3. 道具与板子碰撞 ---
             for (auto& tool : tools) {
                 if (CheckCollisionCircleRec(tool.position, tool.radius, paddle.GetRect())) {
                     tool.active = false;
                     switch (tool.type) {
-                        case ToolType::MULTI_BALL: // 蓝色道具
+                        case ToolType::MULTI_BALL: 
                             if (!balls.empty()) {
                                 Ball newBall1 = balls[0]; newBall1.speed.x *= -1;
                                 Ball newBall2 = balls[0]; newBall2.speed.x *= 1.5f;
                                 balls.push_back(newBall1); balls.push_back(newBall2);
                             }
                             break;
-                        case ToolType::BOMB: // 红色道具
-                            hasBomb = true;
-                            break;
-                        case ToolType::RESET_SPEED: // 绿色道具
+                        case ToolType::BOMB: hasBomb = true; break;
+                        case ToolType::RESET_SPEED: 
                             for (auto& b : balls) {
                                 float len = sqrt(b.speed.x * b.speed.x + b.speed.y * b.speed.y);
                                 if (len > 0) { b.speed.x = (b.speed.x / len) * 6.0f; b.speed.y = (b.speed.y / len) * 6.0f; }
@@ -232,7 +299,7 @@ int main() {
             tools.erase(std::remove_if(tools.begin(), tools.end(), [](const Tool& t) { return !t.active; }), tools.end());
 
             // --- 4. 板子移动 ---
-            if (balls.empty()) gameTime += GetFrameTime(); // 防止没球时时间乱跳
+            if (balls.empty()) gameTime += GetFrameTime(); 
             else if (balls[0].IsLaunched()) gameTime += GetFrameTime();
             
             float currentSpeed = (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) ? 28.0f : 18.0f;
@@ -245,69 +312,77 @@ int main() {
                 if (IsKeyPressed(KEY_SPACE)) balls[0].Launch(paddle.GetRect().x + paddle.GetRect().width / 2, paddle.GetRect().width);
             }
 
-            // --- 6. 多球物理与碰撞循环 ---
+            // --- 6. 球碰撞 ---
             for (auto& b : balls) {
                 if (!b.IsLaunched()) continue;
                 b.ApplyGravity(); b.Move(); b.BounceEdge(screenWidth, screenHeight); b.BouncePaddle(paddle.GetRect());
                 for (auto& brick : bricks) {
                     if (brick.IsActive() && b.CheckBrickCollision(brick.GetRect())) {
                         brick.SetActive(false); score += CalculateScore(10, gameTime); winCount--;
-                        
                         float bx = brick.GetRect().x + brick.GetRect().width / 2;
                         float by = brick.GetRect().y + brick.GetRect().height / 2;
-                        SpawnExplosion(bx, by, (Color){ GetRandomValue(150,255), GetRandomValue(150,255), GetRandomValue(150,255), 255 });
-                        // 【新增】：打碎砖块后，15% 概率掉落道具
+                        SpawnExplosion(bx, by, (Color){ (unsigned char)GetRandomValue(150,255), (unsigned char)GetRandomValue(150,255), (unsigned char)GetRandomValue(150,255), 255 });
                         if (GetRandomValue(1, 100) <= 50) {
                             int randomType = GetRandomValue(0, 2);
                             ToolType t = static_cast<ToolType>(randomType);
-                            // 让道具从被打碎的砖块正中心掉下来
                             float tx = brick.GetRect().x + brick.GetRect().width / 2;
                             float ty = brick.GetRect().y + brick.GetRect().height / 2;
                             tools.push_back(Tool({tx, ty}, t));
                         }
-                        
                         break; 
                     }
                 }
- 
             }
 
-            // --- 7. 掉球判定（多球版） ---
+            // --- 7. 掉球判定 ---
             balls.erase(std::remove_if(balls.begin(), balls.end(), [](const Ball& b) { return b.GetPosition().y > screenHeight + 50; }), balls.end());
-            
-            if (balls.empty()) { // 所有球都掉光了
+            if (balls.empty()) { 
                 lives--; score -= 50; if (score < 0) score = 0;
-                if (lives <= 0) { gameOver = true; victory = false; if (leaderboard.CanEnter(score)) playerRank = leaderboard.AddScore("Player", score); }
-                else balls.push_back(Ball({400.0f, 530.0f}, {0.0f, 0.0f}, 10.0f)); // 扣命后重新给一颗球
+                if (lives <= 0) { 
+                    gameOver = true; victory = false; 
+                    state = WAITING;
+                    ScorePacket pkt; pkt.magic = 8899; pkt.finalScore = score;
+                    sendto(sock, &pkt, sizeof(pkt), 0, (struct sockaddr*)&targetAddr, sizeof(targetAddr));
+                }
+                else balls.push_back(Ball({400.0f, 530.0f}, {0.0f, 0.0f}, 10.0f)); 
             }
 
-            // --- 8. 胜利判定 ---
-            if (winCount <= 0) { gameOver = true; victory = true; if (leaderboard.CanEnter(score)) playerRank = leaderboard.AddScore("Player", score); }
+            // --- 8. 胜利判定（补上这个！！） ---
+            if (winCount <= 0) {
+                gameOver = true; victory = true;
+                state = WAITING;
+                ScorePacket pkt; pkt.magic = 8899; pkt.finalScore = score;
+                sendto(sock, &pkt, sizeof(pkt), 0, (struct sockaddr*)&targetAddr, sizeof(targetAddr));
+            }
+        } // 🚨🚨🚨 游戏逻辑的大括号在这里完美关闭！ 🚨🚨🚨
+
+        // ================= 3. 网络接收（永远监听，不受 gameOver 影响） =================
+        if (state == WAITING) {
+            ScorePacket pkt; pkt.magic = 8899; pkt.finalScore = score;
+            sendto(sock, &pkt, sizeof(pkt), 0, (struct sockaddr*)&targetAddr, sizeof(targetAddr));
+
+            int recvSize = recvfrom(sock, &recvPacket, sizeof(recvPacket), 0, (struct sockaddr*)&tempAddr, &addrLen);
+            if (recvSize > 0) printf("抓到包啦！大小:%d, 暗号:%d\n", recvSize, recvPacket.magic);
+            if (recvSize == sizeof(ScorePacket) && recvPacket.magic == 8899){
+                enemyScore = recvPacket.finalScore;
+                state = RESULT;
+                if (score > enemyScore) resultText = "YOU WIN!";
+                else if (score < enemyScore) resultText = "YOU LOSE!";
+                else resultText = "DRAW!";
+            }
         }
 
-        
+        // ================= 4. 画面绘制（永远绘制，不受 gameOver 影响） =================
         BeginDrawing();
         ClearBackground(Color{30, 30, 40, 255});
         DrawRectangle(0, 0, 5, screenHeight, GRAY); DrawRectangle(screenWidth - 5, 0, 5, screenHeight, GRAY); DrawRectangle(0, 0, screenWidth, 5, GRAY);
-        for (auto& brick : bricks) brick.Draw();
-        // --- 绘制粒子特效 ---
-        for (auto& p : particles) {
-            DrawRectangleV(p.position, { p.size, p.size }, Fade(p.color, p.alpha));
-        }
-
-        paddle.Draw(); 
-        for (auto& b : balls){
-            b.Draw();
-        } // 画所有的球
         
-        // 【新增】画道具（放在球上面，防止被遮挡）
-        for (auto& tool : tools){
-            tool.Draw();
-        }
-
-        // 【新增】如果有炸弹，在屏幕上提示一下
+        for (auto& brick : bricks) brick.Draw();
+        for (auto& p : particles) { DrawRectangleV(p.position, { p.size, p.size }, Fade(p.color, p.alpha)); }
+        paddle.Draw(); 
+        for (auto& b : balls) b.Draw();
+        for (auto& tool : tools) tool.Draw();
         if (hasBomb) DrawText("[ BOMB READY! Press B ]", screenWidth/2 - 100, screenHeight - 30, 20, RED);
-
         
         DrawChineseText("Score:", 20, 8, 24, WHITE); DrawText(TextFormat("%d", score), 80, 10, 24, YELLOW);
         DrawChineseText("Lives:", 650, 8, 24, WHITE); DrawText(TextFormat("%d", lives), 710, 10, 24, lives > 1 ? GREEN : RED);
@@ -326,10 +401,19 @@ int main() {
         
         if (gameOver) {
             DrawRectangle(0, 0, screenWidth, screenHeight, Fade(BLACK, 0.85f));
-            if (victory) { DrawChineseTextCentered("You Win!", screenHeight/2 - 80, 48, GREEN); DrawText(TextFormat("FINAL SCORE: %d", score), screenWidth/2 - 100, screenHeight/2 - 30, 28, YELLOW); }
-            else { DrawChineseTextCentered("Game Over", screenHeight/2 - 80, 48, RED); DrawText(TextFormat("SCORE: %d", score), screenWidth/2 - 60, screenHeight/2 - 30, 28, YELLOW); }
-            if (playerRank > 0) { char rankText[64]; sprintf(rankText, "Congratulations! You reached Rank %d!", playerRank); DrawChineseTextCentered(rankText, screenHeight/2 + 40, 24, GOLD); }
-            DrawChineseTextCentered("Press R to restart", screenHeight/2 + 90, 24, WHITE);
+            if (state == WAITING) {
+                if (victory) DrawChineseTextCentered("You Win!", screenHeight/2 - 80, 48, GREEN);
+                else DrawChineseTextCentered("Game Over", screenHeight/2 - 80, 48, RED);
+                DrawText(TextFormat("FINAL SCORE: %d", score), screenWidth/2 - 100, screenHeight/2 - 30, 28, YELLOW);
+                if ((int)(GetTime() * 2) % 2 == 0) {
+                    DrawChineseTextCentered("Please Wait...", screenHeight/2 + 40, 36, WHITE);
+                }
+            } else if (state == RESULT) {
+                DrawText(resultText, screenWidth/2 - MeasureText(resultText, 50)/2, screenHeight/2 - 80, 50, YELLOW);
+                DrawText(TextFormat("ME: %d", score), screenWidth/2 - 80, screenHeight/2 - 20, 30, WHITE);
+                DrawText(TextFormat("ENEMY: %d", enemyScore), screenWidth/2 - 80, screenHeight/2 + 20, 30, WHITE);
+                DrawChineseTextCentered("Press R to restart", screenHeight/2 + 80, 24, Fade(WHITE, 0.7f));
+            }
         }
         
         if (showLeaderboard) {

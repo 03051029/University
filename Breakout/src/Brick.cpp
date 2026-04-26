@@ -1,4 +1,5 @@
 #include "Brick.h"
+#include "raylib.h"
 
 Brick::Brick(float x, float y, float width, float height, Color c) {
     rect = { x, y, width, height };

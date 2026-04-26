@@ -1,4 +1,5 @@
 #include "Paddle.h"
+#include "raylib.h"
 
 Paddle::Paddle(float x, float y, float width, float height) {
     rect = { x, y, width, height };

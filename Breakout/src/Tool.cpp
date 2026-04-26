@@ -1,4 +1,5 @@
 #include "Tool.h"
+#include "raylib.h"
 
 Tool::Tool(Vector2 pos, ToolType t) {
     position = pos;
