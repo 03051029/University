@@ -12,6 +12,10 @@
 #include <ctime>
 #include <algorithm>
 #include <cmath>
+#include <iostream>
+#include <thread>
+#include <mutex>
+#include <future>
 
 struct ScoreEntry {
     char name[32];
@@ -77,6 +81,18 @@ void InitChineseFont(void) { chineseFont = GetFontDefault(); printf("Font init.\
 void DrawChineseText(const char* text, int x, int y, int fontSize, Color color) { Vector2 pos = { (float)x, (float)y }; DrawTextEx(chineseFont, text, pos, (float)fontSize, 2, color); }
 void DrawChineseTextCentered(const char* text, int y, int fontSize, Color color) { Vector2 size = MeasureTextEx(chineseFont, text, (float)fontSize, 2); DrawChineseText(text, (GetScreenWidth() - (int)size.x) / 2, y, fontSize, color); }
 int CalculateScore(int baseScore, float gameTime) { float multiplier = 5.0f - gameTime * 0.05f; if (multiplier < 1.0f) multiplier = 1.0f; return (int)(baseScore * multiplier); }
+
+std::mutex loadingMutex;
+bool isLoading = false;
+bool asyncLoadComplete = false;
+std::future<void> loadFuture;
+
+void SimulateHeavyLoading() {
+    std::this_thread::sleep_for(std::chrono::seconds(3)); // 模拟3秒加载
+    std::lock_guard<std::mutex> lock(loadingMutex);
+    isLoading = false;
+    asyncLoadComplete = true;
+}
 
 int main() {
     const int screenWidth = 800, screenHeight = 600;
@@ -156,6 +172,23 @@ int main() {
         if (IsKeyPressed(KEY_P) && !gameOver) paused = !paused;
         if (IsKeyPressed(KEY_R)) ResetGame();
         if (IsKeyPressed(KEY_L)) showLeaderboard = !showLeaderboard;
+        if (IsKeyPressed(KEY_T)) {
+            std::lock_guard<std::mutex> lock(loadingMutex);
+            if (!isLoading) {
+                isLoading = true;
+                asyncLoadComplete = false;
+                loadFuture = std::async(std::launch::async, SimulateHeavyLoading);
+            }
+        }
+
+        bool checkComplete = false;
+        {
+            std::lock_guard<std::mutex> lock(loadingMutex);
+            checkComplete = asyncLoadComplete;
+        }
+        if (checkComplete) {
+            Brick::isTextureLoaded = true; // 通知砖块变色
+        }
         
         if (!gameOver && !paused) {
             // ==========================================
@@ -328,6 +361,17 @@ int main() {
             if (leaderboard.GetCount() == 0) DrawChineseTextCentered("No Records", screenHeight/2, 24, Fade(WHITE, 0.5f));
             DrawChineseTextCentered("Press L to close leaderboard", screenHeight - 50, 20, Fade(WHITE, 0.5f));
         }
+
+        bool drawLoading = false;
+        {
+            std::lock_guard<std::mutex> lock(loadingMutex);
+            drawLoading = isLoading;
+        }
+        if (drawLoading) {
+            DrawRectangle(0, 0, screenWidth, screenHeight, Fade(BLACK, 0.8f));
+            DrawText("Loading...", screenWidth/2 - MeasureText("Loading...", 40)/2, screenHeight/2 - 20, 40, YELLOW);
+        }
+
         EndDrawing();
     }
     
