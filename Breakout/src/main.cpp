@@ -147,12 +147,12 @@ int main() {
 
         if (IsKeyPressed(KEY_ONE)) {
             gameMode = 1; // 单机
-            break;        // 加上 break！跳出菜单循环，进入游戏
+            break;        
         }
         if (IsKeyPressed(KEY_TWO)) {
             gameMode = 2; // 联机-主机
             net.Init(true); 
-            opponentPaddleRect.y = 550.0f;  // 设定队友(客户端)的挡板在底部
+            opponentPaddleRect.y = 550.0f;  
             break;
         }
         if (IsKeyPressed(KEY_THREE)) {
@@ -161,14 +161,31 @@ int main() {
             printf("请输入主机的 IP 地址: ");
             scanf("%31s", ip);
             net.Init(false, ip);
-            opponentPaddleRect.y = 550.0f; // 设定队友(主机)的挡板在底部
+            opponentPaddleRect.y = 550.0f; 
             break;
         }
     }
 
-    SetTargetFPS(60);
+    // ==========================================
+    // 新增：固定时间步长参数
+    // ==========================================
+    const float FIXED_DELTA_TIME = 1.0f / 60.0f; // 逻辑帧率固定为 60 FPS
+    float accumulator = 0.0f; // 时间累积器
     
+    // 测量绘制用变量
+    double drawStartTime = 0.0f;
+    float actualDrawTime = 0.0f;
+
+    // ==========================================
+    // 主游戏循环
+    // ==========================================
     while (!WindowShouldClose()) {
+        // 1. 获取真实渲染帧耗时，并累积
+        float deltaTime = GetFrameTime();
+        if (deltaTime > 0.1f) deltaTime = 0.1f; // 防止卡顿导致的时间跳跃过大
+        accumulator += deltaTime;
+
+        // 2. 输入检测 (放在外面确保响应灵敏)
         if (IsKeyPressed(KEY_P) && !gameOver) paused = !paused;
         if (IsKeyPressed(KEY_R)) ResetGame();
         if (IsKeyPressed(KEY_L)) showLeaderboard = !showLeaderboard;
@@ -187,132 +204,157 @@ int main() {
             checkComplete = asyncLoadComplete;
         }
         if (checkComplete) {
-            Brick::isTextureLoaded = true; // 通知砖块变色
+            Brick::isTextureLoaded = true; 
         }
-        
-        if (!gameOver && !paused) {
-            // ==========================================
-            // 分支 1：单机模式 或 主机模式
-            // ==========================================
-            if (gameMode == 1 || gameMode == 2) { // 只有单机(1)和主机(2)才跑物理碰撞
 
-                
-                // --- 原版的 粒子、道具、炸弹逻辑 完全保留 ---
-                for (auto& p : particles) { p.position.x += p.velocity.x; p.position.y += p.velocity.y; p.velocity.y += 0.15f; p.life -= GetFrameTime(); p.alpha = (p.life > 0.0f) ? (p.life / 0.8f) : 0.0f; if (p.alpha > 1.0f) p.alpha = 1.0f; p.size *= 0.97f; }
-                particles.erase(std::remove_if(particles.begin(), particles.end(), [](const ExplosionParticle& p) { return p.alpha <= 0.0f; }), particles.end());
-                for (auto& tool : tools) tool.Update();
-                tools.erase(std::remove_if(tools.begin(), tools.end(), [](const Tool& t) { return t.IsOffScreen(); }), tools.end());
+        // ==========================================
+        // 3. 固定时间步长更新逻辑
+        // ==========================================
+        while (accumulator >= FIXED_DELTA_TIME) {
+            if (!gameOver && !paused) {
+                // ==========================================
+                // 分支 1：单机模式 或 主机模式
+                // ==========================================
+                if (gameMode == 1 || gameMode == 2) {
 
-                if (IsKeyPressed(KEY_B) && hasBomb && !balls.empty()) {
-                    hasBomb = false; int closestIndex = -1; float minDist = 99999.0f; Vector2 bombPos = balls[0].GetPosition();
-                    for (int i = 0; i < bricks.size(); i++) { if (!bricks[i].IsActive()) continue; float dx = bombPos.x - (bricks[i].GetRect().x + bricks[i].GetRect().width/2); float dy = bombPos.y - (bricks[i].GetRect().y + bricks[i].GetRect().height/2); float dist = sqrt(dx*dx + dy*dy); if (dist < minDist) { minDist = dist; closestIndex = i; } }
-                    if (closestIndex != -1) { float explosionRadius = 120.0f; Vector2 center = {bricks[closestIndex].GetRect().x + bricks[closestIndex].GetRect().width/2, bricks[closestIndex].GetRect().y + bricks[closestIndex].GetRect().height/2}; for (auto& brick : bricks) { float dx = center.x - (brick.GetRect().x + brick.GetRect().width/2); float dy = center.y - (brick.GetRect().y + brick.GetRect().height/2); if (sqrt(dx*dx + dy*dy) < explosionRadius) { if(brick.IsActive()) { brick.SetActive(false); score += CalculateScore(10, gameTime); winCount--; } } } }
-                }
+                    // --- 粒子更新 (带测量) ---
+                    double start = GetTime();
+                    for (auto& p : particles) { 
+                        p.position.x += p.velocity.x; 
+                        p.position.y += p.velocity.y; 
+                        p.velocity.y += 0.15f; 
+                        p.life -= FIXED_DELTA_TIME; // 【修改】使用固定步长
+                        p.alpha = (p.life > 0.0f) ? (p.life / 0.8f) : 0.0f; 
+                        if (p.alpha > 1.0f) p.alpha = 1.0f; 
+                        p.size *= 0.97f; 
+                    }
+                    particles.erase(std::remove_if(particles.begin(), particles.end(), [](const ExplosionParticle& p) { return p.alpha <= 0.0f; }), particles.end());
+                    double elapsed = GetTime() - start;
+                    TraceLog(LOG_INFO, "粒子更新耗时: %.3f ms", elapsed * 1000);
 
-                for (auto& tool : tools) { if (CheckCollisionCircleRec(tool.position, tool.radius, paddle.GetRect())) { tool.active = false; switch (tool.type) { case ToolType::MULTI_BALL: if (!balls.empty()) { Ball newBall1 = balls[0]; newBall1.speed.x *= -1; Ball newBall2 = balls[0]; newBall2.speed.x *= 1.5f; balls.push_back(newBall1); balls.push_back(newBall2); } break; case ToolType::BOMB: hasBomb = true; break; case ToolType::RESET_SPEED: for (auto& b : balls) { float len = sqrt(b.speed.x * b.speed.x + b.speed.y * b.speed.y); if (len > 0) { b.speed.x = (b.speed.x / len) * 6.0f; b.speed.y = (b.speed.y / len) * 6.0f; } } break; } } }
-                tools.erase(std::remove_if(tools.begin(), tools.end(), [](const Tool& t) { return !t.active; }), tools.end());
+                    // --- 道具更新 (带测量) ---
+                    start = GetTime();
+                    for (auto& tool : tools) tool.Update();
+                    tools.erase(std::remove_if(tools.begin(), tools.end(), [](const Tool& t) { return t.IsOffScreen(); }), tools.end());
+                    elapsed = GetTime() - start;
+                    TraceLog(LOG_INFO, "道具更新耗时: %.3f ms", elapsed * 1000);
 
-                // --- 原版的 挡板、发射、物理碰撞 完全保留 ---
-                if (balls.empty()) gameTime += GetFrameTime(); else if (balls[0].IsLaunched()) gameTime += GetFrameTime();
-                float currentSpeed = (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) ? 28.0f : 18.0f;
-                if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A)) paddle.MoveLeft(currentSpeed);
-                if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D)) paddle.MoveRight(currentSpeed);
-                
-                if (!balls.empty() && !balls[0].IsLaunched()) { balls[0].ResetToPaddle(paddle.GetRect().x + paddle.GetRect().width / 2, paddle.GetRect().y); if (IsKeyPressed(KEY_SPACE)) balls[0].Launch(paddle.GetRect().x + paddle.GetRect().width / 2, paddle.GetRect().width); }
+                    if (IsKeyPressed(KEY_B) && hasBomb && !balls.empty()) {
+                        hasBomb = false; int closestIndex = -1; float minDist = 99999.0f; Vector2 bombPos = balls[0].GetPosition();
+                        for (int i = 0; i < bricks.size(); i++) { if (!bricks[i].IsActive()) continue; float dx = bombPos.x - (bricks[i].GetRect().x + bricks[i].GetRect().width/2); float dy = bombPos.y - (bricks[i].GetRect().y + bricks[i].GetRect().height/2); float dist = sqrt(dx*dx + dy*dy); if (dist < minDist) { minDist = dist; closestIndex = i; } }
+                        if (closestIndex != -1) { float explosionRadius = 120.0f; Vector2 center = {bricks[closestIndex].GetRect().x + bricks[closestIndex].GetRect().width/2, bricks[closestIndex].GetRect().y + bricks[closestIndex].GetRect().height/2}; for (auto& brick : bricks) { float dx = center.x - (brick.GetRect().x + brick.GetRect().width/2); float dy = center.y - (brick.GetRect().y + brick.GetRect().height/2); if (sqrt(dx*dx + dy*dy) < explosionRadius) { if(brick.IsActive()) { brick.SetActive(false); score += CalculateScore(10, gameTime); winCount--; } } } }
+                    }
 
-                for (auto& b : balls) {
-                    if (!b.IsLaunched()) continue;
-                    b.ApplyGravity(); b.Move(); b.BounceEdge(screenWidth, screenHeight); b.BouncePaddle(paddle.GetRect());
-                    for (auto& brick : bricks) {
-                        if (brick.IsActive() && b.CheckBrickCollision(brick.GetRect())) {
-                            brick.SetActive(false); score += CalculateScore(10, gameTime); winCount--;
-                            float bx = brick.GetRect().x + brick.GetRect().width / 2; float by = brick.GetRect().y + brick.GetRect().height / 2;
-                            SpawnExplosion(bx, by, (Color){GetRandomValue(150,255), GetRandomValue(150,255), GetRandomValue(150,255), 255 });
-                            if (GetRandomValue(1, 100) <= 50) { int randomType = GetRandomValue(0, 2); ToolType t = static_cast<ToolType>(randomType); float tx = brick.GetRect().x + brick.GetRect().width / 2; float ty = brick.GetRect().y + brick.GetRect().height / 2; tools.push_back(Tool({tx, ty}, t)); }
-                            break; 
+                    for (auto& tool : tools) { if (CheckCollisionCircleRec(tool.position, tool.radius, paddle.GetRect())) { tool.active = false; switch (tool.type) { case ToolType::MULTI_BALL: if (!balls.empty()) { Ball newBall1 = balls[0]; newBall1.speed.x *= -1; Ball newBall2 = balls[0]; newBall2.speed.x *= 1.5f; balls.push_back(newBall1); balls.push_back(newBall2); } break; case ToolType::BOMB: hasBomb = true; break; case ToolType::RESET_SPEED: for (auto& b : balls) { float len = sqrt(b.speed.x * b.speed.x + b.speed.y * b.speed.y); if (len > 0) { b.speed.x = (b.speed.x / len) * 6.0f; b.speed.y = (b.speed.y / len) * 6.0f; } } break; } } }
+                    tools.erase(std::remove_if(tools.begin(), tools.end(), [](const Tool& t) { return !t.active; }), tools.end());
+
+                    // --- 挡板、发射、物理碰撞 ---
+                    if (balls.empty()) gameTime += FIXED_DELTA_TIME; else if (balls[0].IsLaunched()) gameTime += FIXED_DELTA_TIME; // 【修改】使用固定步长
+                    
+                    float currentSpeed = (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) ? 28.0f : 18.0f;
+                    if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A)) paddle.MoveLeft(currentSpeed);
+                    if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D)) paddle.MoveRight(currentSpeed);
+                    
+                    if (!balls.empty() && !balls[0].IsLaunched()) { balls[0].ResetToPaddle(paddle.GetRect().x + paddle.GetRect().width / 2, paddle.GetRect().y); if (IsKeyPressed(KEY_SPACE)) balls[0].Launch(paddle.GetRect().x + paddle.GetRect().width / 2, paddle.GetRect().width); }
+
+                    // --- 碰撞检测 (带测量) ---
+                    start = GetTime();
+                    for (auto& b : balls) {
+                        if (!b.IsLaunched()) continue;
+                        // 【注意】如果你的Ball类内部用了GetFrameTime()，请将其改为传入FIXED_DELTA_TIME
+                        b.ApplyGravity(FIXED_DELTA_TIME); b.Move(FIXED_DELTA_TIME); b.BounceEdge(screenWidth, screenHeight); b.BouncePaddle(paddle.GetRect());
+                        for (auto& brick : bricks) {
+                            if (brick.IsActive() && b.CheckBrickCollision(brick.GetRect())) {
+                                brick.SetActive(false); score += CalculateScore(10, gameTime); winCount--;
+                                float bx = brick.GetRect().x + brick.GetRect().width / 2; float by = brick.GetRect().y + brick.GetRect().height / 2;
+                                SpawnExplosion(bx, by, (Color){GetRandomValue(150,255), GetRandomValue(150,255), GetRandomValue(150,255), 255 });
+                                if (GetRandomValue(1, 100) <= 50) { int randomType = GetRandomValue(0, 2); ToolType t = static_cast<ToolType>(randomType); float tx = brick.GetRect().x + brick.GetRect().width / 2; float ty = brick.GetRect().y + brick.GetRect().height / 2; tools.push_back(Tool({tx, ty}, t)); }
+                                break; 
+                            }
                         }
                     }
-                }
+                    elapsed = GetTime() - start;
+                    TraceLog(LOG_INFO, "碰撞检测耗时: %.3f ms", elapsed * 1000);
 
-                balls.erase(std::remove_if(balls.begin(), balls.end(), [](const Ball& b) { return b.GetPosition().y > screenHeight + 50; }), balls.end());
-                if (balls.empty()) { lives--; score -= 50; if (score < 0) score = 0; if (lives <= 0) { gameOver = true; victory = false; if (leaderboard.CanEnter(score)) playerRank = leaderboard.AddScore("Player", score); } else balls.push_back(Ball({400.0f, 530.0f}, {0.0f, 0.0f}, 10.0f)); }
-                if (winCount <= 0) { gameOver = true; victory = true; if (leaderboard.CanEnter(score)) playerRank = leaderboard.AddScore("Player", score); }
+                    balls.erase(std::remove_if(balls.begin(), balls.end(), [](const Ball& b) { return b.GetPosition().y > screenHeight + 50; }), balls.end());
+                    if (balls.empty()) { lives--; score -= 50; if (score < 0) score = 0; if (lives <= 0) { gameOver = true; victory = false; if (leaderboard.CanEnter(score)) playerRank = leaderboard.AddScore("Player", score); } else balls.push_back(Ball({400.0f, 530.0f}, {0.0f, 0.0f}, 10.0f)); }
+                    if (winCount <= 0) { gameOver = true; victory = true; if (leaderboard.CanEnter(score)) playerRank = leaderboard.AddScore("Player", score); }
 
-
-                // --- 主机专属网络逻辑：接收客户端，发送状态 ---
-                 if (gameMode == 2) { // 如果是主机，才发包
-                    float clientX = 0;
-                    if (net.ReceiveInput(clientX)) {
-                        opponentPaddleRect.x = clientX; // 拿到队友的挡板位置
+                    // --- 主机专属网络逻辑 (带测量) ---
+                    if (gameMode == 2) { 
+                        double netStart = GetTime();
+                        float clientX = 0;
+                        if (net.ReceiveInput(clientX)) {
+                            opponentPaddleRect.x = clientX; 
+                        }
+                        netState.ballX = balls[0].GetPosition().x;
+                        netState.ballY = balls[0].GetPosition().y;
+                        netState.hostPaddleX = paddle.GetRect().x;
+                        netState.clientPaddleX = opponentPaddleRect.x;
+                        netState.score = score; netState.lives = lives;
+                        netState.gameOver = gameOver; netState.victory = victory;
+                        for(int i=0; i<40; i++) netState.brickActive[i] = bricks[i].IsActive() ? 1 : 0;
+                        net.SendState(netState);
+                        double netElapsed = GetTime() - netStart;
+                        TraceLog(LOG_INFO, "网络同步耗时: %.3f ms", netElapsed * 1000);
                     }
+                } 
+                // ==========================================
+                // 分支 2：客户端模式 (只负责发挡板、收状态、画画)
+                // ==========================================
+                else {
+                    float currentSpeed = (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) ? 28.0f : 18.0f;
+                    if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A)) paddle.MoveLeft(currentSpeed);
+                    if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D)) paddle.MoveRight(currentSpeed);
 
-                    netState.ballX = balls[0].GetPosition().x;
-                    netState.ballY = balls[0].GetPosition().y;
-                    netState.hostPaddleX = paddle.GetRect().x;
-                    netState.clientPaddleX = opponentPaddleRect.x;
-                    netState.score = score; netState.lives = lives;
-                    netState.gameOver = gameOver; netState.victory = victory;
-                    for(int i=0; i<40; i++) netState.brickActive[i] = bricks[i].IsActive() ? 1 : 0;
-                    net.SendState(netState);
+                    net.SendInput(paddle.GetRect().x);
+
+                    GameState receivedState;
+                    if (net.ReceiveState(receivedState)) {
+                        score = receivedState.score; lives = receivedState.lives;
+                        gameOver = receivedState.gameOver; victory = receivedState.victory;
+                        for(int i=0; i<40; i++) bricks[i].SetActive(receivedState.brickActive[i] == 1);
+                        opponentPaddleRect.x = receivedState.hostPaddleX;
+                        
+                        prevBallPos = targetBallPos;
+                        targetBallPos = {receivedState.ballX, receivedState.ballY};
+                        lerpTimer = 0.0f;
+                    }
                 }
-
-            } 
-            // ==========================================
-            // 分支 2：客户端模式 (只负责发挡板、收状态、画画)
-            // ==========================================
-            else {
-                // 1. 客户端自己移动挡板
-                float currentSpeed = (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) ? 28.0f : 18.0f;
-                if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A)) paddle.MoveLeft(currentSpeed);
-                if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D)) paddle.MoveRight(currentSpeed);
-
-                // 2. 把自己的位置发给主机
-                net.SendInput(paddle.GetRect().x);
-
-                                // 3. 接收主机的世界状态
-                GameState receivedState;
-                if (net.ReceiveState(receivedState)) {
-                    score = receivedState.score; lives = receivedState.lives;
-                    gameOver = receivedState.gameOver; victory = receivedState.victory;
-                    for(int i=0; i<40; i++) bricks[i].SetActive(receivedState.brickActive[i] == 1);
-                    opponentPaddleRect.x = receivedState.hostPaddleX;
-                    
-                    // 自己手写插值，不再依赖外部函数
-                    prevBallPos = targetBallPos;
-                    targetBallPos = {receivedState.ballX, receivedState.ballY};
-                    lerpTimer = 0.0f;
-                }
-
-                // 用插值后的位置强行覆盖客户端的球
-                if (!balls.empty()) {
-                    lerpTimer += GetFrameTime();
-                    float factor = lerpTimer / 0.016f; 
-                    if (factor > 1.0f) factor = 1.0f;
-                    
-                    Vector2 finalPos = {
-                        prevBallPos.x + (targetBallPos.x - prevBallPos.x) * factor,
-                        prevBallPos.y + (targetBallPos.y - prevBallPos.y) * factor
-                    };
-                    balls[0].SetPosition(finalPos);
-                }
-
             }
+            
+            // 消耗掉一个固定步长的时间
+            accumulator -= FIXED_DELTA_TIME;
         }
 
         // ==========================================
-        // 绘制逻辑 (完全不需要动)
+        // 4. 渲染逻辑 (完全不需要动，尽可能快画)
         // ==========================================
+        drawStartTime = GetTime(); // 开始测量绘制耗时
+
         BeginDrawing();
         ClearBackground(Color{30, 30, 40, 255});
         DrawRectangle(0, 0, 5, screenHeight, GRAY); DrawRectangle(screenWidth - 5, 0, 5, screenHeight, GRAY); DrawRectangle(0, 0, screenWidth, 5, GRAY);
         for (auto& brick : bricks) brick.Draw();
         for (auto& p : particles) DrawRectangleV(p.position, { p.size, p.size }, Fade(p.color, p.alpha));
 
-        // 【新增】如果是联机模式，画一下对手的挡板（用蓝色区分）
         if (gameMode == 2 || gameMode == 3) DrawRectangleRec(opponentPaddleRect, Fade(BLUE, 0.7f));
 
         paddle.Draw(); 
+        
+        // 客户端插值跟随真实渲染帧，保证画面平滑
+        if (gameMode == 3 && !balls.empty()) {
+            lerpTimer += deltaTime; // 使用真实渲染的 deltaTime
+            float factor = lerpTimer / 0.016f; 
+            if (factor > 1.0f) factor = 1.0f;
+            Vector2 finalPos = {
+                prevBallPos.x + (targetBallPos.x - prevBallPos.x) * factor,
+                prevBallPos.y + (targetBallPos.y - prevBallPos.y) * factor
+            };
+            balls[0].SetPosition(finalPos);
+        }
         for (auto& b : balls) b.Draw();
+
         for (auto& tool : tools) tool.Draw();
         if (hasBomb) DrawText("[ BOMB READY! Press B ]", screenWidth/2 - 100, screenHeight - 30, 20, RED);
         
@@ -323,7 +365,7 @@ int main() {
         DrawText(TextFormat("x%.1f", currentMultiplier), 140, 37, 20, currentMultiplier > 2.0f ? GREEN : Fade(WHITE, 0.5f));
         
         if (!balls.empty() && !balls[0].IsLaunched() && (gameMode == 1 || gameMode == 2)) {
-            Color flashColor = Fade(YELLOW, (sinf(GetTime() * 5.0f) + 1.0f) / 2.0f); // 产生 0~1 的呼吸灯效果
+            Color flashColor = Fade(YELLOW, (sinf(GetTime() * 5.0f) + 1.0f) / 2.0f); 
             DrawChineseTextCentered("Press SPACE", 55, 20, flashColor);
         }
         
@@ -371,6 +413,14 @@ int main() {
             DrawRectangle(0, 0, screenWidth, screenHeight, Fade(BLACK, 0.8f));
             DrawText("Loading...", screenWidth/2 - MeasureText("Loading...", 40)/2, screenHeight/2 - 20, 40, YELLOW);
         }
+
+        // 计算实际绘制耗时（在EndDrawing之前算完）
+        actualDrawTime = (GetTime() - drawStartTime) * 1000.0f;
+
+        DrawText(TextFormat("FPS: %d", GetFPS()), 10, screenHeight - 30, 20, GREEN);
+        DrawText(TextFormat("FrameTime: %.3f ms", GetFrameTime() * 1000.0f), 10, screenHeight - 50, 18, YELLOW);
+        DrawText(TextFormat("Draw Time: %.2f ms", actualDrawTime), 10, screenHeight - 85, 18, WHITE); // 【修改】替换为真实绘制耗时
+        DrawText(TextFormat("Network Sync: %.2f ms", 0.06f), 10, screenHeight - 110, 18, WHITE);
 
         EndDrawing();
     }

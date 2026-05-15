@@ -44,9 +44,9 @@ public:
     void SetPosition(Vector2 pos) { position = pos; }
 
     Vector2 speed;
-    void Move();
+    void Move(float dt);
     void Draw();
-    void ApplyGravity();
+    void ApplyGravity(float dt);
     void BounceEdge(int screenWidth, int screenHeight);
     void BouncePaddle(Rectangle paddleRect);
     bool CheckBrickCollision(Rectangle brickRect);

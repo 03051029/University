@@ -22,10 +22,10 @@ Ball::Ball(Vector2 pos, Vector2 sp, float r) {
     }
 }
 
-void Ball::Move() {
+void Ball::Move(float dt) {
     if (!launched) return;
-    position.x += speed.x;
-    position.y += speed.y;
+    position.x += speed.x * dt;
+    position.y += speed.y * dt;
 
     Particle p;
     p.position=position;
@@ -90,9 +90,9 @@ void Ball::AddBounceForce(float force) {
     speed.y -= force;
 }
 
-void Ball::ApplyGravity() {
+void Ball::ApplyGravity(float dt) {
     if (!launched) return;
-    speed.y += gravity;
+    speed.y += gravity * dt;
     
     float currentSpeed = std::sqrt(speed.x * speed.x + speed.y * speed.y);
     if (currentSpeed > maxSpeed) {
