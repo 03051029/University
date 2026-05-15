@@ -41,7 +41,8 @@ private:
     
 public:
     Ball(Vector2 pos, Vector2 sp, float r);
-    
+    void SetPosition(Vector2 pos) { position = pos; }
+
     Vector2 speed;
     void Move();
     void Draw();

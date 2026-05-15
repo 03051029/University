@@ -1,0 +1,3 @@
+/home/cly/Test/Breakout/build/CMakeFiles/breakout_week2.dir
+/home/cly/Test/Breakout/build/CMakeFiles/edit_cache.dir
+/home/cly/Test/Breakout/build/CMakeFiles/rebuild_cache.dir

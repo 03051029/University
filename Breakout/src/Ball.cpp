@@ -50,15 +50,6 @@ void Ball::Draw() {
 
     DrawCircleGradient((int)position.x, (int)position.y, radius + 3, Fade(ORANGE, 0.3f), RED);
     DrawCircleV(position, radius, RED);
-    
-    if (launched) {
-        Vector2 endPos = { position.x + speed.x * 2, position.y + speed.y * 2 };
-        DrawLineEx(position, endPos, 2, YELLOW);
-    } else {
-        if ((int)(GetTime() * 2) % 2 == 0) {
-            DrawText("PRESS SPACE", (int)position.x - 55, (int)position.y - 30, 16, YELLOW);
-        }
-    }
 }
 
 void Ball::Launch(float paddleX, float paddleWidth) {
