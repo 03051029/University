@@ -169,6 +169,7 @@ int main() {
     // ==========================================
     // 新增：固定时间步长参数
     // ==========================================
+    SetTargetFPS(0); // 限制渲染帧率
     const float FIXED_DELTA_TIME = 1.0f / 60.0f; // 逻辑帧率固定为 60 FPS
     float accumulator = 0.0f; // 时间累积器
     
@@ -262,7 +263,7 @@ int main() {
                     for (auto& b : balls) {
                         if (!b.IsLaunched()) continue;
                         // 【注意】如果你的Ball类内部用了GetFrameTime()，请将其改为传入FIXED_DELTA_TIME
-                        b.ApplyGravity(FIXED_DELTA_TIME); b.Move(FIXED_DELTA_TIME); b.BounceEdge(screenWidth, screenHeight); b.BouncePaddle(paddle.GetRect());
+                        b.ApplyGravity(); b.Move(); b.BounceEdge(screenWidth, screenHeight); b.BouncePaddle(paddle.GetRect());
                         for (auto& brick : bricks) {
                             if (brick.IsActive() && b.CheckBrickCollision(brick.GetRect())) {
                                 brick.SetActive(false); score += CalculateScore(10, gameTime); winCount--;
