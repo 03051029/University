@@ -5,12 +5,12 @@
 class Brick {
 private:
     Rectangle rect;
-    bool active;
     Color color;
 
 public:
     Brick(float x, float y, float width, float height, Color c);
-    void Draw();
+    void Draw();    
+    bool active;
     bool IsActive() { return active; }
     void SetActive(bool a) { active = a; }
     Rectangle GetRect() { return rect; }
