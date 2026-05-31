@@ -14,17 +14,11 @@
         1,
         1,
         1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
         1
     ],
-    "current_level": 2,
-    "lives": 2,
-    "score": 595,
+    "current_level": 3,
+    "lives": 3,
+    "score": 1584,
     "version": 2,
-    "win_count": 21
+    "win_count": 15
 }
